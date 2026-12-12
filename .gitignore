@@ -1,0 +1,34 @@
+# Local dependencies and environments
+/ai4rs/
+.venv/
+.env
+__pycache__/
+*.py[cod]
+*.nb[ci]
+.pytest_cache/
+.idea/
+.vscode/
+
+# Data, checkpoints and generated artifacts
+/data/
+/datasets/
+/weights/
+/work_dirs/
+/runs/
+/outputs/
+/results/
+/tools/subsets/
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.pkl
+*.npz
+*.json
+*.jsonl
+*.csv
+*.log
+*.zip
+*.tar*
+*.tgz
+*.pdf

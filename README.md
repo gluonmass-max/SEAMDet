@@ -1,150 +1,138 @@
-> **论文发表后开源** — The code will be released after the paper is published.
+# SEAMDet
 
-# SEAMDet: Stitching a SAR-Domain Expert into an Early-Fusion Detector for Optical–SAR Oriented Object Detection
+SEAMDet detects objects with oriented bounding boxes in co-registered optical and synthetic aperture radar (SAR) images. It stacks RGB and SAR into a four-channel input for LSKNet-S. A separate SAR stream exchanges features with the backbone, and a rotated cascade refines the proposed boxes.
 
-This repository contains the implementation of SEAMDet, an oriented object detector for paired optical and SAR images. It is built on MMRotate 1.x (OpenMMLab).
+[Setup](#setup) · [Data](#data) · [Training](#training) · [Testing](#testing) · [Evaluation](#evaluation)
 
-## Overview
+## Setup
 
-SEAMDet extends a single-backbone early-fusion detector. The optical (RGB) and SAR images are stacked into one 4-channel input, and a SAR-domain expert is attached to the backbone. 
-
-## Requirements
-
-- Linux, Python 3.10
-- PyTorch ≥ 2.4 with CUDA. Tested with PyTorch 2.4 (CUDA 12.1) and PyTorch 2.7 (CUDA 12.8).
-- MMEngine, MMCV 2.x (with CUDA ops), MMDetection 3.x, MMRotate 1.x
-- `shapely`, `numpy`, `opencv-python` for evaluation and data tools
-
-## Installation
+Run the commands from the SEAMDet root after cloning. [train.py](train.py) and [test.py](test.py) forward arguments to the [ai4rs](https://github.com/wokaikaixinxin/ai4rs/tree/9aedabc228d86c15b73429e932251192c34c9742) checkout in `./ai4rs`. That checkout provides MMRotate, LSKNet and the training and testing loops. Keep it at the revision below.
 
 ```bash
-git clone <repo-url> SEAMDet && cd SEAMDet
-conda create -n seamdet python=3.10 -y && conda activate seamdet
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121   # pick the wheel matching your CUDA
-pip install -U openmim && mim install mmengine "mmcv>=2.0.0" "mmdet>=3.0.0"
-pip install -v -e .                       # installs the bundled MMRotate 1.x code base
-pip install shapely opencv-python
+git clone https://github.com/gluonmass-max/SEAMDet.git
+cd SEAMDet
+git clone https://github.com/wokaikaixinxin/ai4rs.git ai4rs
+git -C ai4rs checkout --detach 9aedabc228d86c15b73429e932251192c34c9742
 ```
 
-## Repository layout
-
-```
-projects/SEAMDet/
-  seamdet/           dataset, paired optical/SAR loading, 4-channel data preprocessor, backbones (LSK-EF + SESF,
-                     ResNet-50 + SESF), RPN head, prediction dump metric
-  configs/           SEAMDet, the SAR-only expert detector, early-fusion baselines and ablation variants
-tools/               train.py / test.py (MMEngine entry points)
-tools/seamdet/       pretrained-weight conversion, dataset conversion, evaluation
-```
-
-## Data preparation
-
-Both datasets use the same on-disk layout. Each image id has an optical image, a co-registered SAR image, and one label file. The label format is Ultralytics OBB: `class x1 y1 x2 y2 x3 y3 x4 y4`, with coordinates normalised to [0, 1].
-
-```
-data/<DATASET>/
-  optical/images/{train,val,test}/<id>.<ext>
-  sar/images/{train,val,test}/<id>.<ext>
-  optical/labels/{train,val,test}/<id>.txt
-```
-
-| Dataset       | Image size | Preparation                                                  |
-| ------------- | ---------- | ------------------------------------------------------------ |
-| **M4-SAR**    | 512 × 512  | The official release already uses this layout. Point `data_root` in the config to it. |
-| **OGSOD-2.0** | 256 × 256  | Convert the official release with `python tools/seamdet/make_ogsod.py <ogsod_root> data/OGSOD-2.0`. |
-
-**Test subsets.** Evaluation can be restricted to named subsets of the test images, given as a JSON file `{name: [image ids]}`. We use this to exclude test images whose annotation files are byte-identical (MD5) to a training image. The subset files are provided under `tools/seamdet/subsets/`.
-
-## Pretrained weights
-
-The backbones start from ImageNet-pretrained weights. Their first convolution is extended to 4 input channels; the extra SAR channel is initialised with the mean of the RGB filters:
+The following installation example targets Linux x86-64 and a GPU supported by the CUDA 12.1 wheels. If your GPU needs a newer runtime, use a matching [PyTorch](https://pytorch.org/get-started/previous-versions/) and [MMCV](https://mmcv.readthedocs.io/en/latest/get_started/installation.html) build with CUDA operators. The ai4rs module registry also imports MMSegmentation.
 
 ```bash
-python tools/seamdet/make_in4.py lsk_s_backbone.pth weights/lsk_s_backbone_in4.pth
+conda create -n seamdet python=3.10 -y
+conda activate seamdet
+python -m pip install torch==2.1.0 torchvision==0.16.0 \
+    --index-url https://download.pytorch.org/whl/cu121
+python -m pip install mmcv==2.1.0 --only-binary=mmcv \
+    -f https://download.openmmlab.com/mmcv/dist/cu121/torch2.1.0/index.html \
+    -r requirements.txt -r ai4rs/requirements/runtime.txt
+python -c "import torch; from mmcv.ops import RoIAlignRotated, nms_rotated; assert torch.cuda.is_available()"
+python train.py --help
+python test.py --help
+```
+
+## Data
+
+Obtain the images and annotations from the dataset providers. Choose one configuration and use its matching data directory and image size throughout training, testing and evaluation.
+
+| Dataset | Configuration | Data directory | Image size |
+| --- | --- | --- | --- |
+| [M4-SAR](https://github.com/wchao0601/M4-SAR) | [seamdet_m4sar.py](configs/seamdet_m4sar.py) | `data/M4-SAR` | 512 × 512 |
+| [OGSOD-2.0](https://github.com/wchao0601/GaLD) | [seamdet_ogsod.py](configs/seamdet_ogsod.py) | `data/OGSOD-2.0` | 256 × 256 |
+
+Each optical image needs a spatially aligned SAR image with the same filename. Under each data directory, use these paths for the `train` and `test` splits.
+
+```text
+optical/images/<split>/<id>.png
+sar/images/<split>/<id>.png
+optical/labels/<split>/<id>.txt
+```
+
+The loader reads RGB and the first SAR channel. Each label row contains a zero-based class ID followed by four corners in perimeter order, with coordinates normalized to the image dimensions.
+
+```text
+class_id x1 y1 x2 y2 x3 y3 x4 y4
+```
+
+For M4-SAR, keep the original layout and class order (`bridge`, `harbor`, `oil_tank`, `playground`, `airport`, `wind_turbine`). The image extension may differ from the example. Keep an empty label file for each test image without objects.
+
+For the GaLD release of OGSOD-2.0, place the raw `rgb/` and `sar/` directories under `data/OGSOD-raw/`. The converter reads PNG pairs and DOTA annotations from `rgb/<split>/labelTxt/` for `train`, `val` and `test`. It maps `storage_tank` to `oil_tank` and creates symbolic links to the original images. Keep the raw files in place.
+
+```bash
+python tools/make_ogsod.py data/OGSOD-raw data/OGSOD-2.0
 ```
 
 ## Training
 
-SEAMDet is trained in two stages. Both stages use the same schedule: 50 epochs, 512 × 512 input, batch size 16, AdamW (lr 2e-4, weight decay 0.05), linear warm-up followed by cosine decay, mixed precision, EMA, and gradient clipping.
-
-**Stage 1 — SAR-only expert detector** (LSKNet-S on the SAR image):
+Download the ImageNet-pretrained LSKNet-S backbone and extend the input convolution. The additional channel starts with the mean of the three RGB filters.
 
 ```bash
-python tools/train.py projects/SEAMDet/configs/sar_only_lsk-s_m4sar.py --work-dir work_dirs/sar_only_m4sar
+mkdir -p weights
+curl -fL https://download.openmmlab.com/mmrotate/v1.0/lsknet/backbones/lsk_s_backbone-e9d2e551.pth \
+    -o weights/lsk_s_backbone-e9d2e551.pth
+python tools/make_in4.py weights/lsk_s_backbone-e9d2e551.pth weights/lsk_s_backbone_in4.pth
 ```
 
-**Stage 2 — SEAMDet.** The SESF expert stream is initialised from the Stage-1 checkpoint (SDI). Set `model.backbone.ms_init_ckpt` to it:
+Select **one** block. Reuse the same variables for testing and evaluation, or run the block again in a new shell.
+
+**M4-SAR**
 
 ```bash
-python tools/train.py projects/SEAMDet/configs/seamdet_lsk-s_m4sar.py --work-dir work_dirs/seamdet_m4sar \
-    --cfg-options model.backbone.ms_init_ckpt=work_dirs/sar_only_m4sar/epoch_50.pth
+CFG=configs/seamdet_m4sar.py
+RUN=work_dirs/seamdet_m4sar
+LABELS=data/M4-SAR/optical/labels/test
+SIZE=512
 ```
 
-**Other options**
+**OGSOD-2.0**
 
-- Use the `*_ogsod.py` configs for OGSOD-2.0.
-- Set a seed with `--cfg-options randomness.seed=<seed>`.
-- For multi-GPU training, use `tools/dist_train.sh <config> <num_gpus>`.
+```bash
+CFG=configs/seamdet_ogsod.py
+RUN=work_dirs/seamdet_ogsod
+LABELS=data/OGSOD-2.0/optical/labels/test
+SIZE=256
+```
+
+Train the detector in a single run. The SAR stream initializes from the backbone. The configuration saves checkpoints under `$RUN` and leaves validation disabled.
+
+```bash
+python train.py "$CFG" --work-dir "$RUN"
+```
+
+Append `--resume` to continue the latest checkpoint in the same directory. To reduce memory use, append `--cfg-options train_dataloader.batch_size=2` and adjust the optimizer settings as needed.
 
 ## Testing
 
-Run inference on the test set; the predictions are written to a JSON file. Two-stage detectors are tested with up to 500 RPN proposals per image:
+Use a trained detector checkpoint for the selected dataset. MMEngine records its latest checkpoint path in `last_checkpoint`. You can also set `CKPT` directly to a compatible detector checkpoint.
 
 ```bash
-python tools/test.py projects/SEAMDet/configs/seamdet_lsk-s_m4sar.py work_dirs/seamdet_m4sar/epoch_50.pth \
-    --work-dir work_dirs/seamdet_m4sar/test \
-    --cfg-options model.test_cfg.rpn.max_per_img=500 test_evaluator.outfile=work_dirs/seamdet_m4sar/predictions_test.json
+CKPT="$(cat "$RUN/last_checkpoint")"
+python test.py "$CFG" "$CKPT" --work-dir "$RUN/test" \
+    --cfg-options "test_evaluator.outfile=$RUN/predictions.json"
 ```
 
-Each entry of the prediction file has the form `{"image_id", "category_id" (0-based), "score", "poly": [x1, y1, ..., x4, y4]}`, in pixels.
+Each detection in `predictions.json` contains the image ID, zero-based category ID, confidence score and four polygon corners in original image pixels. The field names are `image_id`, `category_id`, `score` and `poly`.
 
 ## Evaluation
 
-The evaluators read the prediction JSON and the ground-truth label files, so they can score detectors from any framework.
+Both evaluators score all images with label files in `$LABELS` by default. To also score your own groups, pass `--subsets` with a JSON file mapping group names to lists of image IDs.
 
-**Unified evaluator** (polygon IoU):
-
-```bash
-python tools/seamdet/eval_unified.py --pred predictions_test.json \
-    --labels data/M4-SAR/optical/labels/test --subsets tools/seamdet/subsets/m4sar_test.json \
-    --size 512 --out results_unified.json
-```
-
-- IoU is the exact polygon IoU between the predicted box and the ground-truth quadrilateral.
-- It reports COCO-style AP50, AP75 and AP50:95 per class and per subset, a VOC07 AP50, and AP by object size (tiny / small / medium+).
-
-**Official-style evaluator** (ProbIoU mAP, following the M4-SAR protocol):
+**Polygon IoU** compares the predicted polygons with the annotated quadrilaterals. The report includes per-class and size-specific average precision. A null value indicates that the corresponding group has no ground-truth objects.
 
 ```bash
-python tools/seamdet/eval_official.py --pred predictions_test.json \
-    --labels data/M4-SAR/optical/labels/test --subsets tools/seamdet/subsets/m4sar_test.json --size 512
+python tools/eval_unified.py --pred "$RUN/predictions.json" \
+    --labels "$LABELS" --size "$SIZE" --out "$RUN/polygon.json"
 ```
 
-**OGSOD-2.0:** pass the OGSOD-2.0 label directory and subset file, with `--size 256`.
-
-## Model complexity
-
-Parameters and GMACs at a given input size and number of RPN proposals:
+**ProbIoU** uses Ultralytics matching and average precision for rotated rectangles. Install the optional dependency below or set `M4SAR_CODE` to a local M4-SAR checkout containing Ultralytics.
 
 ```bash
-python tools/seamdet/complexity.py projects/SEAMDet/configs/seamdet_lsk-s_m4sar.py --size 512 --proposals 500
+python -m pip install -c requirements.txt ultralytics==8.3.8
+python tools/eval_official.py --pred "$RUN/predictions.json" \
+    --labels "$LABELS" --size "$SIZE" --out "$RUN/probiou.json"
 ```
 
-## Citation
+## Credits and license
 
-```bibtex
-@article{seamdet,
-  title   = {SEAMDet: Stitching a SAR-Domain Expert into an Early-Fusion Detector for Optical--SAR Oriented Object Detection},
-  author  = {},
-  journal = {},
-  year    = {}
-}
-```
+SEAMDet builds on [ai4rs](https://github.com/wokaikaixinxin/ai4rs), [MMRotate](https://github.com/open-mmlab/mmrotate), [MMDetection](https://github.com/open-mmlab/mmdetection) and [LSKNet](https://github.com/zcablii/LSKNet). The blockwise adapters follow StitchFusion.
 
-## Acknowledgements
-
-This code builds on [MMRotate](https://github.com/open-mmlab/mmrotate) and [LSKNet](https://github.com/zcablii/LSKNet). We thank the authors of the M4-SAR and OGSOD-2.0 datasets for making their data available.
-
-## License
-
-To be announced with the code release.
+The SEAMDet code is available under the [MIT License](LICENSE). External code, datasets and pretrained weights retain their respective licenses.

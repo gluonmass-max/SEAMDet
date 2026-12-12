@@ -1,0 +1,10 @@
+# Install a matching PyTorch, torchvision and full MMCV build first.
+mmengine==0.10.7
+mmdet==3.3.0
+mmsegmentation==1.2.2
+ftfy
+regex
+numpy==1.26.4
+opencv-python>=4.8,<4.12
+shapely==2.0.4
+numba==0.60.0
